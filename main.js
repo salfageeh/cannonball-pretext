@@ -93,6 +93,7 @@ let dragging = false, dragOffX = 0, dragOffY = 0;
 canvas.addEventListener('mousedown', e => {
   const { offsetX: mx, offsetY: my } = e;
   if (mx >= charX && mx <= charX + charW && my >= charY && my <= charY + charH) {
+    anim = null; // cancel any running animation
     dragging = true;
     dragOffX = mx - charX;
     dragOffY = my - charY;
@@ -128,6 +129,58 @@ canvas.addEventListener('touchmove', e => {
   e.preventDefault();
 }, { passive: false });
 canvas.addEventListener('touchend', () => { dragging = false; });
+
+// ─── Animation ───────────────────────────────────────────────────────────────
+let anim = null; // { startTime, fromX, fromY, toX, toY, duration, onDone }
+
+function easeInOut(t) {
+  return t < 0.5 ? 2 * t * t : -1 + (4 - 2 * t) * t;
+}
+
+function runAnim(frame) {
+  if (!anim) return;
+  const t = Math.min((frame - anim.startTime) / anim.duration, 1);
+  charX = anim.fromX + (anim.toX - anim.fromX) * easeInOut(t);
+  charY = anim.fromY + (anim.toY - anim.fromY) * easeInOut(t);
+  render();
+  if (t < 1) {
+    requestAnimationFrame(runAnim);
+  } else {
+    const done = anim.onDone;
+    anim = null;
+    if (done) done();
+  }
+}
+
+function startAnim(toX, toY, duration, onDone) {
+  anim = { startTime: performance.now(), fromX: charX, fromY: charY, toX, toY, duration, onDone };
+  requestAnimationFrame(runAnim);
+}
+
+function centerPos() {
+  return {
+    x: Math.round((canvas.width  - charW) / 2),
+    y: Math.round((canvas.height - charH) / 2),
+  };
+}
+
+function triggerSweep() {
+  const W = canvas.width, H = canvas.height;
+  // Jump to top-right (off-screen)
+  charX =  W - charW * 0.15;
+  charY = -charH * 0.75;
+  render();
+
+  // Sweep to bottom-left (off-screen), then return to center
+  startAnim(
+    -charW * 0.75, H - charH * 0.25,
+    1800,
+    () => {
+      const c = centerPos();
+      startAnim(c.x, c.y, 700, null);
+    }
+  );
+}
 
 // ─── Slot computation ────────────────────────────────────────────────────────
 // For a given canvas-y (midline), return an array of {x, width} slots for text.
@@ -255,6 +308,9 @@ async function init() {
   canvas.width  = window.innerWidth;
   canvas.height = window.innerHeight;
   render();
+
+  // Trigger diagonal sweep 3 s after load
+  setTimeout(triggerSweep, 3000);
 }
 
 init().catch(console.error);
