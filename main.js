@@ -28,20 +28,21 @@ So CANNONBALL, kid. Just go.`;
 
 // ─── Config ──────────────────────────────────────────────────────────────────
 const FONT_SIZE   = 18;
-const LINE_HEIGHT = FONT_SIZE * 1.55;
+const LINE_HEIGHT = FONT_SIZE * 1.6;
 const FONT        = `italic ${FONT_SIZE}px 'IM Fell English', serif`;
-const PAD         = 48;   // canvas edge padding
+const PAD         = 44;   // canvas edge padding
+const SILO_GAP    = 14;   // px gap between silhouette and text
+const MIN_COL     = 70;   // minimum column width to bother rendering into
 
 // ─── Canvas setup ────────────────────────────────────────────────────────────
 const canvas = document.getElementById('c');
 const ctx    = canvas.getContext('2d');
 
-function resize() {
+window.addEventListener('resize', () => {
   canvas.width  = window.innerWidth;
   canvas.height = window.innerHeight;
   render();
-}
-window.addEventListener('resize', resize);
+});
 
 // ─── Image loading ───────────────────────────────────────────────────────────
 function loadImage(src) {
@@ -54,34 +55,39 @@ function loadImage(src) {
 }
 
 // ─── Silhouette sampling ─────────────────────────────────────────────────────
-// Returns, for each pixel row (0..imgH-1), the leftmost non-black column
-// "black" = r<40 && g<40 && b<40 (the JPEG background).
+// Returns { left[y], right[y] } — leftmost and rightmost non-black pixel per row.
+// "Black" = r<45 && g<45 && b<45 (the JPEG bg).
 function buildSilhouetteMap(img) {
-  const off    = new OffscreenCanvas(img.naturalWidth, img.naturalHeight);
-  const octx   = off.getContext('2d');
+  const off  = new OffscreenCanvas(img.naturalWidth, img.naturalHeight);
+  const octx = off.getContext('2d');
   octx.drawImage(img, 0, 0);
   const { data, width, height } = octx.getImageData(0, 0, img.naturalWidth, img.naturalHeight);
 
-  const leftEdge = new Float32Array(height).fill(width); // leftmost non-bg pixel per row
+  const left  = new Float32Array(height).fill(width);   // leftmost fg pixel
+  const right = new Float32Array(height).fill(-1);      // rightmost fg pixel
 
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const i = (y * width + x) * 4;
-      const r = data[i], g = data[i+1], b = data[i+2];
-      // treat dark pixels as background
-      if (r > 40 || g > 40 || b > 40) {
-        leftEdge[y] = x;
+      if (data[i] > 45 || data[i+1] > 45 || data[i+2] > 45) {
+        left[y] = x;
+        break;
+      }
+    }
+    for (let x = width - 1; x >= 0; x--) {
+      const i = (y * width + x) * 4;
+      if (data[i] > 45 || data[i+1] > 45 || data[i+2] > 45) {
+        right[y] = x;
         break;
       }
     }
   }
-  return leftEdge;
+  return { left, right };
 }
 
 // ─── Draggable state ─────────────────────────────────────────────────────────
 let charImg, bgImg, silhouette;
-let charW, charH;    // rendered size of character
-let charX, charY;    // top-left position on canvas
+let charW, charH, charX, charY;
 let dragging = false, dragOffX = 0, dragOffY = 0;
 
 canvas.addEventListener('mousedown', e => {
@@ -102,15 +108,12 @@ canvas.addEventListener('mousemove', e => {
 canvas.addEventListener('mouseup',   () => { dragging = false; });
 canvas.addEventListener('mouseleave',() => { dragging = false; });
 
-// Touch support
 canvas.addEventListener('touchstart', e => {
   const t = e.touches[0];
-  const rect = canvas.getBoundingClientRect();
-  const mx = t.clientX - rect.left, my = t.clientY - rect.top;
+  const r = canvas.getBoundingClientRect();
+  const mx = t.clientX - r.left, my = t.clientY - r.top;
   if (mx >= charX && mx <= charX + charW && my >= charY && my <= charY + charH) {
-    dragging = true;
-    dragOffX = mx - charX;
-    dragOffY = my - charY;
+    dragging = true; dragOffX = mx - charX; dragOffY = my - charY;
     document.getElementById('hint').style.display = 'none';
     e.preventDefault();
   }
@@ -118,13 +121,53 @@ canvas.addEventListener('touchstart', e => {
 canvas.addEventListener('touchmove', e => {
   if (!dragging) return;
   const t = e.touches[0];
-  const rect = canvas.getBoundingClientRect();
-  charX = t.clientX - rect.left - dragOffX;
-  charY = t.clientY - rect.top  - dragOffY;
+  const r = canvas.getBoundingClientRect();
+  charX = t.clientX - r.left - dragOffX;
+  charY = t.clientY - r.top  - dragOffY;
   render();
   e.preventDefault();
 }, { passive: false });
 canvas.addEventListener('touchend', () => { dragging = false; });
+
+// ─── Slot computation ────────────────────────────────────────────────────────
+// For a given canvas-y (midline), return an array of {x, width} slots for text.
+function getSlotsAtY(canvasY, W) {
+  const scaleY = charImg.naturalHeight / charH;
+  const scaleX = charImg.naturalWidth  / charW;
+
+  const inCharVertically = canvasY >= charY && canvasY <= charY + charH;
+
+  if (!inCharVertically) {
+    // Full-width slot
+    return [{ x: PAD, width: W - PAD * 2 }];
+  }
+
+  const imgRow  = Math.min(Math.floor((canvasY - charY) * scaleY), silhouette.left.length - 1);
+  const imgLeft = silhouette.left[imgRow];
+  const imgRight= silhouette.right[imgRow];
+
+  // Fully-background row → full width
+  if (imgLeft >= charImg.naturalWidth || imgRight < 0) {
+    return [{ x: PAD, width: W - PAD * 2 }];
+  }
+
+  const canvasLeft  = charX + imgLeft  / scaleX;
+  const canvasRight = charX + imgRight / scaleX;
+
+  const slots = [];
+
+  // Left slot: PAD → silhouette left edge
+  const leftW = canvasLeft - SILO_GAP - PAD;
+  if (leftW >= MIN_COL) slots.push({ x: PAD, width: leftW });
+
+  // Right slot: silhouette right edge → W-PAD
+  const rightX = canvasRight + SILO_GAP;
+  const rightW = (W - PAD) - rightX;
+  if (rightW >= MIN_COL) slots.push({ x: rightX, width: rightW });
+
+  // If both slots are too narrow (character near edges), skip row entirely
+  return slots;
+}
 
 // ─── Render ──────────────────────────────────────────────────────────────────
 let prepared = null;
@@ -136,70 +179,42 @@ function render() {
   // 1. Background
   ctx.drawImage(bgImg, 0, 0, W, H);
 
-  // 2. Character image
+  // 2. Character
   ctx.drawImage(charImg, charX, charY, charW, charH);
 
-  // 3. Build per-row obstacle: where is the left edge of the character silhouette?
-  //    silhouette[row] gives leftmost non-bg pixel (0..charImgH).
-  //    We need to map from canvas-row → character-image-row.
-  const scaleY = charImg.naturalHeight / charH;
-  const scaleX = charImg.naturalWidth  / charW;
-
-  // For every canvas row y, compute the right boundary imposed by the character
-  // (text must stay to the LEFT of that boundary).
-  function charObstacleAtRow(canvasY) {
-    // Is this row even inside the character bounding box?
-    if (canvasY < charY || canvasY > charY + charH) return null;
-    const imgRow = Math.floor((canvasY - charY) * scaleY);
-    if (imgRow < 0 || imgRow >= silhouette.length) return null;
-    const imgEdge = silhouette[imgRow];
-    if (imgEdge >= charImg.naturalWidth) return null; // fully bg row
-    // convert image-x back to canvas-x
-    const canvasEdge = charX + imgEdge / scaleX;
-    return canvasEdge;
-  }
-
-  // 4. Lay out poem with Pretext, flowing around the character
   if (!prepared) return;
 
-  ctx.font      = FONT;
-  ctx.fillStyle = 'white';
+  // 3. Text layout — flow around character on all sides
+  ctx.font         = FONT;
+  ctx.fillStyle    = 'white';
   ctx.textBaseline = 'top';
 
   let cursor = { segmentIndex: 0, graphemeIndex: 0 };
   let y = PAD;
 
   while (y < H + LINE_HEIGHT) {
-    const obstacle = charObstacleAtRow(y + LINE_HEIGHT * 0.4); // mid-line sample
-    let x     = PAD;
-    let maxW  = W - PAD * 2;
+    // Sample slots at the vertical midpoint of this text line
+    const slots = getSlotsAtY(y + LINE_HEIGHT * 0.4, W);
 
-    if (obstacle !== null) {
-      // Text flows to the left of the silhouette
-      const available = obstacle - PAD - 8;
-      if (available < 60) {
-        // Too narrow — skip this line (let text resume below character)
-        cursor = advanceCursorByPixels(cursor, 0); // no-op, just skip row
-        y += LINE_HEIGHT;
-        continue;
-      }
-      maxW = available;
+    if (slots.length === 0) {
+      // Row completely blocked — skip without consuming text
+      y += LINE_HEIGHT;
+      continue;
     }
 
-    const line = layoutNextLine(prepared, cursor, maxW);
-    if (line === null) break;
+    // Fill each slot with one line of poem text
+    let slotsFilled = 0;
+    for (const slot of slots) {
+      const line = layoutNextLine(prepared, cursor, slot.width);
+      if (line === null) { cursor = null; break; }
+      ctx.fillText(line.text, slot.x, y);
+      cursor = line.end;
+      slotsFilled++;
+    }
 
-    ctx.fillText(line.text, x, y);
-    cursor = line.end;
+    if (cursor === null) break;
     y += LINE_HEIGHT;
   }
-}
-
-// Helper: when a row is too narrow we still need to advance the cursor.
-// We do this by trying with a very small width to consume at least one word,
-// or we just keep the cursor where it is and skip the visual row.
-function advanceCursorByPixels(cursor, _unused) {
-  return cursor; // cursor unchanged; visual row skipped
 }
 
 // ─── Init ────────────────────────────────────────────────────────────────────
@@ -211,17 +226,14 @@ async function init() {
 
   silhouette = buildSilhouetteMap(charImg);
 
-  // Scale character to ~40% of canvas height, preserve aspect ratio
-  const targetH = Math.round(window.innerHeight * 0.72);
-  const aspect  = charImg.naturalWidth / charImg.naturalHeight;
-  charH = targetH;
-  charW = Math.round(targetH * aspect);
+  // Scale character: 70% of viewport height, preserve aspect
+  charH = Math.round(window.innerHeight * 0.70);
+  charW = Math.round(charH * (charImg.naturalWidth / charImg.naturalHeight));
 
-  // Start: character on the right side, vertically centered
-  charX = window.innerWidth  - charW - PAD;
+  // Center on screen
+  charX = Math.round((window.innerWidth  - charW) / 2);
   charY = Math.round((window.innerHeight - charH) / 2);
 
-  // Prepare text once (expensive, ~19ms)
   prepared = prepareWithSegments(POEM, FONT);
 
   canvas.width  = window.innerWidth;
