@@ -30,8 +30,8 @@ So CANNONBALL, kid. Just go.`;
 const FONT_SIZE   = 18;
 const LINE_HEIGHT = FONT_SIZE * 1.6;
 const FONT        = `italic ${FONT_SIZE}px 'IM Fell English', serif`;
-const PAD         = 44;   // canvas edge padding
-const SILO_GAP    = 14;   // px gap between silhouette and text
+const PAD         = 90;   // canvas edge padding (lots of buffer)
+const SILO_GAP    = 28;   // px gap between silhouette and text
 const MIN_COL     = 70;   // minimum column width to bother rendering into
 
 // ─── Canvas setup ────────────────────────────────────────────────────────────
@@ -169,6 +169,33 @@ function getSlotsAtY(canvasY, W) {
   return slots;
 }
 
+// ─── Layout engine ───────────────────────────────────────────────────────────
+// Runs the full layout starting at startY and returns positioned lines.
+// Stops once all text is consumed or y exceeds limit.
+function computeLines(W, startY, yLimit = Infinity) {
+  let cursor = { segmentIndex: 0, graphemeIndex: 0 };
+  let y = startY;
+  const lines = [];
+
+  while (y < yLimit) {
+    const slots = getSlotsAtY(y + LINE_HEIGHT * 0.4, W);
+
+    if (slots.length === 0) { y += LINE_HEIGHT; continue; }
+
+    let done = false;
+    for (const slot of slots) {
+      const line = layoutNextLine(prepared, cursor, slot.width);
+      if (line === null) { done = true; break; }
+      lines.push({ text: line.text, x: slot.x, y });
+      cursor = line.end;
+    }
+    if (done) break;
+    y += LINE_HEIGHT;
+  }
+
+  return lines;
+}
+
 // ─── Render ──────────────────────────────────────────────────────────────────
 let prepared = null;
 
@@ -184,36 +211,25 @@ function render() {
 
   if (!prepared) return;
 
-  // 3. Text layout — flow around character on all sides
+  // 3. Dry-run at y=0 to measure total text height
+  const dryLines  = computeLines(W, 0);
+  const textH     = dryLines.length > 0
+    ? (dryLines[dryLines.length - 1].y + LINE_HEIGHT) - dryLines[0].y
+    : 0;
+
+  // Vertically center the text block, respecting PAD
+  const startY = Math.max(PAD, Math.round((H - textH) / 2));
+  const offset = startY; // dryLines all started from y=0
+
+  // 4. Re-run with the centered startY and draw
+  const lines = computeLines(W, startY, H + LINE_HEIGHT);
+
   ctx.font         = FONT;
   ctx.fillStyle    = 'white';
   ctx.textBaseline = 'top';
 
-  let cursor = { segmentIndex: 0, graphemeIndex: 0 };
-  let y = PAD;
-
-  while (y < H + LINE_HEIGHT) {
-    // Sample slots at the vertical midpoint of this text line
-    const slots = getSlotsAtY(y + LINE_HEIGHT * 0.4, W);
-
-    if (slots.length === 0) {
-      // Row completely blocked — skip without consuming text
-      y += LINE_HEIGHT;
-      continue;
-    }
-
-    // Fill each slot with one line of poem text
-    let slotsFilled = 0;
-    for (const slot of slots) {
-      const line = layoutNextLine(prepared, cursor, slot.width);
-      if (line === null) { cursor = null; break; }
-      ctx.fillText(line.text, slot.x, y);
-      cursor = line.end;
-      slotsFilled++;
-    }
-
-    if (cursor === null) break;
-    y += LINE_HEIGHT;
+  for (const { text, x, y } of lines) {
+    ctx.fillText(text, x, y);
   }
 }
 
